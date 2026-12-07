@@ -2,6 +2,9 @@
 # /// script
 # [tool.databricks.environment]
 # environment_version = "6"
+# dependencies = [
+#   "shap==0.49.1",
+# ]
 # ///
 # MAGIC %md
 # MAGIC # The Harbor group's list
@@ -9,22 +12,6 @@
 # MAGIC
 # MAGIC Use the assigned serverless Python 3.12 environment. It supplies Spark, MLflow and scikit-learn.
 # MAGIC Check the runtime, install SHAP, then restart Python before setup.
-
-# COMMAND ----------
-
-from pathlib import Path
-import json
-
-# This notebook's own folder, found when the cell runs: no path is typed, so none is saved.
-notebook_path = dbutils.notebook.entry_point.getDbutils().notebook().getContext().notebookPath().get()
-task_root = Path("/Workspace" + notebook_path).parent
-assert (task_root / "CHALLENGE.md").is_file(), "Check the Git folder path"
-practice_result = spark.sql("SELECT 1 AS connection_check").first().asDict()
-assert practice_result == {"connection_check": 1}
-(task_root / "outputs").mkdir(exist_ok=True)
-(task_root / "outputs/connection-practice.json").write_text(
-    json.dumps(practice_result) + "\n", encoding="utf-8"
-)
 
 # COMMAND ----------
 
@@ -68,7 +55,80 @@ print({"closed": CLOSED_TABLE, "new": NEW_TABLE, "output_schema": OUTPUT_SCHEMA,
 
 # COMMAND ----------
 
-# Your work here.
+# Outcome 1: know the group's result (rule 4), plus a historical look at what an error costs.
+import numpy as np
+import pandas as pd
+
+# --- Pinned inputs (CHALLENGE.md, "Reproduce the submitted results", step 1) ---
+# Delta versions read from DESCRIBE HISTORY on 2026-12-07. Update these only on purpose and record them in SUBMISSION.md.
+INPUT_VERSIONS = {CLOSED_TABLE: 34, NEW_TABLE: 13}
+closed_pdf = (spark.read.option("versionAsOf", INPUT_VERSIONS[CLOSED_TABLE]).table(CLOSED_TABLE)
+              .toPandas().sort_values("return_id").reset_index(drop=True))  # fixed row order
+new_pdf = (spark.read.option("versionAsOf", INPUT_VERSIONS[NEW_TABLE]).table(NEW_TABLE)
+           .toPandas().sort_values("return_id").reset_index(drop=True))
+assert closed_pdf["return_id"].is_unique and new_pdf["return_id"].is_unique, "one row per return expected"
+assert len(new_pdf) == 500, "START_HERE.md says new_returns has 500 rows"
+
+# --- Rule 4: a result is only a closed examination's result ---
+# exam_result records the group's outcome of a CLOSED examination: 'change' or 'no change'.
+# An empty value means the examination had not closed; it is neither outcome, so it is not a label.
+CLOSED_VALUES = {"change", "no change"}
+unexpected = set(closed_pdf["exam_result"].dropna().unique()) - CLOSED_VALUES
+assert not unexpected, f"unexpected exam_result values: {unexpected}"
+
+closed_pdf["is_closed"] = closed_pdf["exam_result"].isin(CLOSED_VALUES)
+eligible = closed_pdf[closed_pdf["is_closed"]].copy()
+eligible["actual_change"] = (eligible["exam_result"] == "change").astype(int)  # 1 = closed with change
+print(f"closed_returns rows: {len(closed_pdf)}; eligible (closed result): {len(eligible)}; "
+      f"excluded as not closed: {(~closed_pdf['is_closed']).sum()}")
+
+# --- Label counts before training, by tax year ---
+label_counts = (closed_pdf.assign(exam_result=closed_pdf["exam_result"].fillna("(empty: not closed)"))
+                .pivot_table(index="tax_year", columns="exam_result", values="return_id",
+                             aggfunc="count", fill_value=0, margins=True, margins_name="total"))
+label_counts["change rate (closed only)"] = (
+    label_counts["change"] / (label_counts["change"] + label_counts["no change"])).round(4)
+display(label_counts.reset_index())
+
+# --- Rule 5 splits on eligible rows only ---
+train_elig = eligible[eligible["tax_year"].between(2020, 2022)]
+hold_elig = eligible[eligible["tax_year"] == 2023]
+
+# --- Majority-class baseline: learned on 2020-2022, measured on 2023 ---
+majority_label = int(train_elig["actual_change"].mode().iloc[0])  # 0 = 'no change'
+baseline = pd.DataFrame([
+    {"step": "learn majority class", "tax_years": "2020-2022", "eligible_rows": len(train_elig),
+     "majority_label": majority_label, "accuracy": (train_elig["actual_change"] == majority_label).mean()},
+    {"step": "measure on holdout", "tax_years": "2023", "eligible_rows": len(hold_elig),
+     "majority_label": majority_label, "accuracy": (hold_elig["actual_change"] == majority_label).mean()},
+])
+BASELINE_ACCURACY = float(baseline.loc[1, "accuracy"])  # every candidate must beat this on 2023
+display(baseline)
+
+# --- Historical look at the cost of each error (2020-2022 only; 2023 stays untouched for judging) ---
+# posted_adjustment_amt is written when a case closes, so it is NEVER a model feature (rule 1).
+# Here it is used only to size what a missed change is worth, from past closed cases.
+assert (train_elig.loc[train_elig["actual_change"] == 0, "posted_adjustment_amt"] == 0).all(), \
+    "a 'no change' case posted an amount: the column does not mean what we assume"
+change_amts = train_elig.loc[train_elig["actual_change"] == 1, "posted_adjustment_amt"]
+print(f"2020-2022 'change' cases: {len(change_amts)}; with $0 posted: {(change_amts == 0).sum()}")
+
+adj_by_year = (train_elig[train_elig["actual_change"] == 1].groupby("tax_year")["posted_adjustment_amt"]
+               .describe(percentiles=[.25, .5, .75, .9]).round(0))
+display(adj_by_year.reset_index())
+
+# Break-even: a false positive costs about 6 examiner hours. The loaded hourly cost is an ASSUMPTION
+# (CHALLENGE.md gives none); the range below shows how the answer moves with it.
+EXAM_HOURS = 6
+break_even = pd.DataFrame([
+    {"assumed_hourly_cost": h, "false_positive_cost": h * EXAM_HOURS,
+     "share_of_changes_worth_more": round((change_amts > h * EXAM_HOURS).mean(), 3),
+     "median_change_amt": change_amts.median(), "mean_change_amt": round(change_amts.mean(), 0)}
+    for h in (30, 50, 75, 100)
+])
+display(break_even)
+# Not in the dollars above: the taxpayer's burden on a 'no change' exam, and the director's yearly
+# report, which counts every missed change regardless of its amount.
 
 # COMMAND ----------
 
