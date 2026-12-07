@@ -8,8 +8,32 @@ your fork's base URL, `main` and the final commit SHA in Classroom
 
 ## The group's result
 
-What the label records; its counts before training; the accuracy every candidate must beat, and
-on which returns.
+**What the label records.** `exam_result` is the group's recorded outcome of a *closed*
+examination: `change` (the examination changed the tax) or `no change`. An empty value means the
+examination had not closed when the extract was made; it is neither outcome (rule 4), so those
+returns are left out of both learning and judging. The model's label is `actual_change` = 1 for
+`change`, 0 for `no change`. A score built on it ranks returns for an examiner to open first; it
+is not a finding about any taxpayer.
+
+**Counts before training** (`closed_returns`, version 34; notebook section 1, label-count table):
+
+| Tax year | Change | No change | Empty (not closed, excluded) | Total | Change rate among closed |
+| --- | --- | --- | --- | --- | --- |
+| 2020 | 62 | 588 | 50 | 700 | 9.5% |
+| 2021 | 77 | 573 | 50 | 700 | 11.8% |
+| 2022 | 53 | 647 | 50 | 750 | 7.6% |
+| 2023 | 95 | 905 | 60 | 1,060 | 9.5% |
+| Total | 287 | 2,713 | 210 | 3,210 | 9.6% |
+
+About 1 closed examination in 10 ended with a change, so the two outcomes are far from balanced.
+
+**The accuracy every candidate must beat** (notebook section 1, baseline table). The majority
+class was learned from the 2,000 eligible (closed-result) returns of tax years 2020 to 2022: it
+is `no change`, which is right on 90.4% of them. Measured on the 1,000 eligible 2023 returns,
+always predicting `no change` is right on **90.5%** (905 of 1,000). Each candidate must beat 90.5%
+on those same 1,000 returns. Because this baseline finds no change at all, accuracy alone is a
+weak guide here; the candidates are also compared by the errors that matter to the group
+(see "Which error costs more for this group, and the list").
 
 ## What the model learns from
 
@@ -23,7 +47,7 @@ the accuracy they must beat.
 
 ## Which error costs more for this group, and the list
 
-Your sentence on which error costs more for this group, and why. For each candidate on the 2023
+It looks like a missed change costs more: about $900 average loss per miss against $300–$600 per wasted exam, plus the director's report counts misses. For each candidate on the 2023
 returns: the four counts, precision and recall. The candidate and threshold you chose and how
 your sentence decided them; the group's capacity; whether returns share the score at the cut, and
 how the group chooses between them so that the list holds no more than the capacity. The 2024

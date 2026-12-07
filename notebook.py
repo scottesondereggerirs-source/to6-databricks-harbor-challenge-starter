@@ -138,7 +138,76 @@ display(break_even)
 
 # COMMAND ----------
 
-# Your work here.
+# Outcome 2: choose what the model may learn from (rules 1 to 3).
+# Every feature is built by one function, applied the same way to 2020-2022, 2023 and 2024.
+# Nothing here is fitted to data (no medians, no scalers), so 2023 cannot leak into a fitted step (rule 5).
+
+FEATURE_SPEC = pd.DataFrame([
+    # feature, source field(s), reason, timing
+    ("wages_amt", "wages_amt", "size of the main income line the return reports", "Form 1040 body, when filed"),
+    ("wages_prior_year_amt", "wages_prior_year_amt", "last year's wages, a reference point for this year's", "previous year's Form 1040, before this return"),
+    ("wages_change_amt", "wages_amt - wages_prior_year_amt", "a large move in wages from one year to the next", "both inputs known when filed"),
+    ("agi_amt", "agi_amt", "total income after adjustments, beyond wages alone", "Form 1040 body, when filed"),
+    ("deduction_amt", "deduction_amt", "size of the deduction claimed against that income", "Form 1040 body, when filed"),
+    ("total_tax_amt", "total_tax_amt", "tax the return reports as owed", "Form 1040 body, when filed"),
+    ("withholding_amt", "withholding_amt, empty set to 0", "tax already withheld, compared with tax reported", "Form 1040 body, when filed"),
+    ("withholding_missing", "withholding_amt is empty", "keeps 'no amount in the extract' apart from a true $0", "known when the extract is made"),
+    ("prior_year_amended", "prior_year_amended", "the filer corrected last year's return", "filing records, before this return is filed"),
+], columns=["feature", "source_field", "reason", "timing"])
+FEATURES = FEATURE_SPEC["feature"].tolist()
+
+EXCLUDED = {
+    "return_id": "identifies the return (rule 2); kept only as the row index",
+    "filer_zip": "where the filer lives (rule 2)",
+    "synthetic_group": "for the group question only (rule 3)",
+    "posted_adjustment_amt": "written when a case closes, after scoring (rule 1); it is the result in dollars",
+    "exam_result": "the label itself",
+    "tax_year": "2024 lies outside the 2020-2022 training years, so a year feature would only extrapolate",
+}
+print("Left out: " + "; ".join(f"{c} ({why})" for c, why in EXCLUDED.items()) + ".")
+
+
+def build_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Model inputs for one batch of returns, indexed by return_id, columns in FEATURES order."""
+    X = pd.DataFrame(index=pd.Index(df["return_id"], name="return_id"))
+    X["wages_amt"] = df["wages_amt"].to_numpy(dtype=float)
+    X["wages_prior_year_amt"] = df["wages_prior_year_amt"].to_numpy(dtype=float)
+    X["wages_change_amt"] = X["wages_amt"] - X["wages_prior_year_amt"]
+    X["agi_amt"] = df["agi_amt"].to_numpy(dtype=float)
+    X["deduction_amt"] = df["deduction_amt"].to_numpy(dtype=float)
+    X["total_tax_amt"] = df["total_tax_amt"].to_numpy(dtype=float)
+    # Empty withholding: the flag records that the amount is missing; the amount column gets a constant 0
+    # so models can read it. A true $0 has withholding_missing = 0, so the two cases stay different.
+    missing = df["withholding_amt"].isna().to_numpy()
+    X["withholding_missing"] = missing.astype(int)
+    X["withholding_amt"] = df["withholding_amt"].fillna(0).to_numpy(dtype=float)
+    X["prior_year_amended"] = df["prior_year_amended"].to_numpy(dtype=int)
+    return X[FEATURES]
+
+
+hold_elig = eligible[eligible["tax_year"] == 2023]
+X_train, y_train = build_features(train_elig), train_elig["actual_change"].to_numpy()
+X_hold, y_hold = build_features(hold_elig), hold_elig["actual_change"].to_numpy()
+X_2024 = build_features(new_pdf)
+
+# --- Checks ---
+for name, X, src in [("2020-2022", X_train, train_elig), ("2023", X_hold, hold_elig), ("2024", X_2024, new_pdf)]:
+    assert list(X.columns) == FEATURES and not set(EXCLUDED) & set(X.columns), f"{name}: wrong columns"
+    assert X.notna().all().all(), f"{name}: empty values reached the model inputs"
+    assert len(X) == len(src) and X.index.is_unique, f"{name}: row count or index"
+    n_missing, n_true_zero = int(src["withholding_amt"].isna().sum()), int((src["withholding_amt"] == 0).sum())
+    assert X["withholding_missing"].sum() == n_missing, f"{name}: missing flag count"
+    assert ((X["withholding_amt"] == 0) & (X["withholding_missing"] == 0)).sum() == n_true_zero, f"{name}: true zeros lost"
+    print(f"{name}: {len(X)} rows, withholding empty {n_missing}, true $0 {n_true_zero}")
+assert len(X_train) == 2000 and len(X_hold) == 1000 and len(X_2024) == 500
+
+# Evidence from training years only: how each feature differs between 'change' and 'no change'.
+evidence = (X_train.assign(actual_change=y_train).groupby("actual_change")[FEATURES].median().T
+            .rename(columns={0: "median_no_change_2020_22", 1: "median_change_2020_22"}))
+evidence["change_rate_when_1_2020_22"] = [
+    round(y_train[X_train[f] == 1].mean(), 3) if f in ("withholding_missing", "prior_year_amended") else None
+    for f in evidence.index]
+display(FEATURE_SPEC.merge(evidence, left_on="feature", right_index=True))
 
 # COMMAND ----------
 
