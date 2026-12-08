@@ -373,7 +373,10 @@ recorded = pd.DataFrame([
     for name, c in candidates.items()
 ])
 display(recorded)
-print(f"mlflow {mlflow.__version__}, scikit-learn {sklearn.__version__}, pandas {pd.__version__}, numpy {np.__version__}")
+import platform
+import shap
+print(f"Python {platform.python_version()}, mlflow {mlflow.__version__}, scikit-learn {sklearn.__version__}, "
+      f"shap {shap.__version__}, pandas {pd.__version__}, numpy {np.__version__}")
 
 # COMMAND ----------
 
@@ -569,7 +572,51 @@ def pushes(model, X_train: pd.DataFrame, X_return: pd.DataFrame, *, change_label
 
 # COMMAND ----------
 
-# Your work here.
+# Outcome 5a: explain the return at the top of the 2024 list (rule 8: what moved the score, never a finding).
+# The top return is read from the exported list itself, so the explanation matches the file the group gets.
+top_return_id = nl.loc[0, "return_id"]
+assert nl.loc[0, "selected"] == 1 and nl.loc[0, "change_score"] == nl["change_score"].max()
+print(f"Top 2024 return: {top_return_id}, change_score {nl.loc[0, 'change_score']:.5f}, "
+      f"chosen candidate {CHOSEN} (run {chosen['run_id']})")
+
+# The chosen candidate, the rows it learned from (2020-2022), and the one return, same columns and order.
+explanation = pushes(chosen_model, X_train, X_2024.loc[[top_return_id], X_train.columns])
+
+# Context for the examiner: how this return's values compare with the training years.
+explanation["median_2020_22_no_change"] = explanation["feature"].map(evidence["median_no_change_2020_22"])
+explanation["median_2020_22_change"] = explanation["feature"].map(evidence["median_change_2020_22"])
+explanation["direction"] = np.where(explanation["push"] > 0, "raised the score",
+                                    np.where(explanation["push"] < 0, "lowered the score", "no effect"))
+display(explanation)
+
+# COMMAND ----------
+
+# DBTITLE 1,Outcome 5b: compare selection rates for groups A and B on 2023
+# Outcome 5b: groups A and B (rule 3: synthetic_group is used here only, never as a feature).
+# The chosen candidate's final 2023 flags, read from the exported holdout file, joined to each return's group.
+groups_2023 = hold_elig[["return_id", "synthetic_group"]]
+chosen_rows = (hp[hp["run_id"] == chosen["run_id"]]
+               .merge(groups_2023, on="return_id", how="left", validate="one_to_one"))
+assert len(chosen_rows) == len(X_hold) and chosen_rows["synthetic_group"].notna().all()
+assert chosen_rows["selected"].sum() == chosen["info"]["capacity"]
+
+chosen_rows["selected_change"] = chosen_rows["selected"] * chosen_rows["actual_change"]
+group_rates = (chosen_rows.groupby("synthetic_group")
+               .agg(eligible=("return_id", "count"), selected=("selected", "sum"),
+                    actual_changes=("actual_change", "sum"), selected_changes=("selected_change", "sum"))
+               .reset_index())
+group_rates["selection_rate"] = group_rates["selected"] / group_rates["eligible"]
+# Context only: how often each group's closed exams found a change, and how the flags fared within it.
+group_rates["change_rate"] = group_rates["actual_changes"] / group_rates["eligible"]
+group_rates["precision_in_group"] = group_rates["selected_changes"] / group_rates["selected"]
+group_rates["recall_in_group"] = group_rates["selected_changes"] / group_rates["actual_changes"]
+assert group_rates["eligible"].sum() == len(X_hold) and group_rates["selected"].sum() == chosen["info"]["capacity"]
+
+rates = group_rates.set_index("synthetic_group")["selection_rate"]
+GROUP_GAP_PP = (rates.max() - rates.min()) * 100
+display(group_rates.round(4))
+print(f"Selection-rate gap: {GROUP_GAP_PP:.2f} percentage points "
+      f"({rates.idxmax()} higher than {rates.idxmin()}). The comparison alone does not show what caused it.")
 
 # COMMAND ----------
 

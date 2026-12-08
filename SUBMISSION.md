@@ -49,8 +49,8 @@ experiment (notebook section 3; `outputs/runs.csv`):
 
 | Run name | Run ID | Model type | Settings |
 | --- | --- | --- | --- |
-| `logistic_regression` | `2f50dbb0822f4f3dabe09be6a8f32571` | LogisticRegression | signed log of the 7 dollar columns, then scaling; C = 10, balanced class weights |
-| `random_forest` | `3c9001532adf42cbae0a22bca51aa359` | RandomForestClassifier | 300 trees, depth 4, at least 25 returns per leaf, balanced class weights, seed 42 |
+| `logistic_regression` | `7644165966cb4d30ba7462fe30737921` | LogisticRegression | signed log of the 7 dollar columns, then scaling; C = 10, balanced class weights |
+| `random_forest` | `2b383e79e0374d898f73c66a99502c24` | RandomForestClassifier | 300 trees, depth 4, at least 25 returns per leaf, balanced class weights, seed 42 |
 
 **How the settings were chosen.** Inside the training years only: each option was fitted on the
 1,300 eligible 2020-2021 returns and scored on the 700 eligible 2022 returns, with 28 flags
@@ -95,8 +95,8 @@ recount from `outputs/holdout_predictions.csv`):
 
 | Candidate | Run ID | TP | FP | FN | TN | Precision | Recall |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `logistic_regression` | `2f50dbb0822f4f3dabe09be6a8f32571` | 28 | 12 | 67 | 893 | 0.700 | 0.295 |
-| `random_forest` | `3c9001532adf42cbae0a22bca51aa359` | 27 | 13 | 68 | 892 | 0.675 | 0.284 |
+| `logistic_regression` | `7644165966cb4d30ba7462fe30737921` | 28 | 12 | 67 | 893 | 0.700 | 0.295 |
+| `random_forest` | `2b383e79e0374d898f73c66a99502c24` | 27 | 13 | 68 | 892 | 0.675 | 0.284 |
 
 TP = a flagged return whose exam found a change; FP = a flagged return closed with no change (a
 wasted exam); FN = a change the list did not reach (a missed change); TN = correctly left off.
@@ -106,7 +106,7 @@ more, the list uses the group's full capacity: a stricter cutoff would leave slo
 trading fewer wasted exams for more missed changes, the costlier error. With the list size fixed, every slot holds either a change found or an
 exam wasted, so the candidate that finds more changes within capacity is also the one with fewer
 misses and fewer wasted exams. The logistic regression found 28 changes in its 40 flags against
-27 for the random forest, so it is the chosen candidate (run `2f50dbb0822f4f3dabe09be6a8f32571`). The two
+27 for the random forest, so it is the chosen candidate (run `7644165966cb4d30ba7462fe30737921`). The two
 are close: one change apart, with almost the same ranking quality (average precision 0.434 against
 0.435). Had they tied on changes found, the higher average precision would have decided.
 
@@ -138,32 +138,170 @@ rows come from section 1 and are displayed again by the same cell.
 
 | Step | Run ID | Batch size | Capacity | Capacity-score cutoff | Above cutoff | Equal to cutoff | Flagged |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `logistic_regression` on 2023 | `2f50dbb0822f4f3dabe09be6a8f32571` | 1,000 | 40 | 0.9208539603249645 | 39 | 1 | 40 |
-| `random_forest` on 2023 | `3c9001532adf42cbae0a22bca51aa359` | 1,000 | 40 | 0.8462874329286302 | 39 | 1 | 40 |
-| `logistic_regression` on 2024 | `2f50dbb0822f4f3dabe09be6a8f32571` | 500 | 20 | 0.9244804856610983 | 19 | 1 | 20 |
+| `logistic_regression` on 2023 | `7644165966cb4d30ba7462fe30737921` | 1,000 | 40 | 0.9208539603249645 | 39 | 1 | 40 |
+| `random_forest` on 2023 | `2b383e79e0374d898f73c66a99502c24` | 1,000 | 40 | 0.8462874329286302 | 39 | 1 | 40 |
+| `logistic_regression` on 2024 | `7644165966cb4d30ba7462fe30737921` | 500 | 20 | 0.9244804856610983 | 19 | 1 | 20 |
 
 ## Why a return is on the list
 
-The top 2024 return, explained in two sentences an
-examiner can read. Give its return ID as it appears in the new list. Refer to the model's
-calculated contributions for that return and describe the main features and directions.
+<!-- Replace the run ID and numbers with the evidence run's. -->
+
+Return `HN-2024-0429` is first on the 2024 list (score 0.996, chosen candidate run
+`7644165966cb4d30ba7462fe30737921`) mainly because of low reported income alongside a large
+deduction: wages of $16,100, AGI of $19,230 and no total tax reported each pushed its score up
+(+2.32, +1.30 and +1.12 in log-odds), and its $48,530 deduction, about twice the typical
+2020-2022 claim and more than its AGI, added +0.91. A prior-year amendment (+0.38) and last year's
+$63,680 in wages (+0.34) added smaller upward pushes, while the one-year wage drop on its own
+pulled slightly down (-0.19); these show what moved the model's score, not a finding about the
+filer, and an examiner decides whether to open the case.
+
+(Contributions from the given `pushes` cell, notebook section 5, against the 2020-2022 training
+returns; in log-odds, largest first.)
 
 ## Groups A and B
 
-For each group, report selected / eligible closed-result returns in the 2023 holdout, its rate, and the gap in percentage points. Explain what the comparison tells the examiner and what remains unknown.
+<!-- Replace the numbers with the evidence run's. -->
+
+The chosen candidate's final flags on the 1,000 eligible (closed-result) 2023 returns, by
+`synthetic_group` (notebook section 5, group table; flags read from
+`outputs/holdout_predictions.csv`). The group column was used for this comparison only, never as
+a feature (rule 3).
+
+| Group | Selected / eligible | Selection rate |
+| --- | --- | --- |
+| A | 30 / 663 | 4.52% |
+| B | 10 / 337 | 2.97% |
+
+**Gap: 1.56 percentage points**, with group A selected more often than group B.
+
+**What it tells the examiner.** The list does not pick the two groups at the same rate: a group A
+return was about one and a half times as likely to be flagged as a group B return. For context,
+the groups' closed examinations found a change at similar rates (A 9.8%, 65 of 663;
+B 8.9%, 30 of 337), but the flags fared very differently within them: 25 of A's 30 flags were
+changes (83%), against 3 of B's 10 (30%), and the list reached 25 of A's 65 changes but only 3 of
+B's 30. So the model's ranking worked noticeably less well for group B returns.
+
+**What remains unknown.** The comparison alone cannot tell Harbor why the rates differ. The
+groups may differ in the filed amounts the model reads, the past exams it learned from may have
+selected and recorded the groups differently, or the gap may be partly chance: group B had only
+10 flags and 30 changes, so its rates would move noticeably with a few returns. The labels exist
+only for examined returns, so how the model would treat returns that were never examined is also
+unknown. The groups are synthetic; an examiner decides whether to open each case.
 
 ## Two tasks: trained model or prompting
 
-For each task: your choice, your reasons by the labelled data the group has, the cost (to build,
-and to run) and the harm of a wrong answer, and who checks the output.
+<!-- DRAFT: these choices must be your own. Change the choice or reasons wherever you would decide differently, and reword in your own words. -->
 
 ### The cover-sheet summary
 
+**Choice: prompting** a language model, with the examiner reviewing every summary before it goes
+on the cover sheet.
+
+**Labelled data.** Harbor keeps no past summaries marked good or bad, so there is nothing to train
+a model on or to measure one against. Training would first mean having examiners write and grade
+hundreds of summaries, which is the work Harbor is trying to save.
+
+**Cost.** To build: low. Writing and testing a prompt on a few made-up cases takes days, not a
+labelling project. To run: a model call per case, small against an examiner's time.
+
+**Harm of a wrong summary.** A summary that leaves out or misstates a fact can mislead the
+examiner who relies on it, and one that reads like a conclusion about the taxpayer would break
+rule 8 (a score is never a finding). The prompt should ask for a factual summary of the case file
+only, with no judgment about the taxpayer.
+
+**Who checks the output.** The examiner working the case, who knows the file, reads and corrects
+the summary before signing the cover sheet. The model drafts; the examiner decides what it says.
+
+**Data handling.** Send the model only what the summary needs (need-to-know): no filer name,
+address or other identifiers beyond the case file's own fields, through a model service the course
+approves, never a public chatbot. Prompts and outputs stay inside the group's systems.
+
 ### Letters about paying over time, sent to one of three teams
+
+**Choice: a trained model** (a text classifier with three classes, one per team).
+
+**Labelled data.** The mail room has 6,000 past letters, each marked with the team that answered
+it. That is enough to train a classifier and, more importantly, to measure it: part of the 6,000
+can be held back to count how often it sends a letter to the right team before anyone relies on it.
+
+**Cost.** To build: moderate, a standard text classifier trained once on the 6,000 letters and
+retrained when the teams' work changes. To run: very low, about 40 letters a week, each classified
+in a fraction of a second, with no per-letter model fee.
+
+**Harm of a wrong route.** Small and recoverable: a misrouted letter waits until the wrong team
+sends it on. That is a delay for the taxpayer, not a lost letter or a decision about their case,
+so a model that is right most of the time is acceptable if its errors are caught and forwarded.
+
+**Who checks the output.** The team that receives a letter: it sees at once whether the letter is
+its own and forwards it if not. The mail room can also review the letters the model was least sure
+about, and count forwarded letters to see whether accuracy holds.
+
+**Data handling.** Letters contain taxpayer details, so the classifier is trained and run inside
+the group's own environment; nothing is sent to an outside service.
 
 ## Files and limits
 
-The files under `outputs/` that belong to this report (not practice files). What
-you could not check. Give the full notebook source commit SHA and chosen MLflow run ID.
-List both pinned input versions, effective Python and model-library versions, seeds and tie rule,
-and the Databricks steps/settings to regenerate the three CSVs from scratch.
+<!-- Fill in the source commit SHA and the run IDs from the evidence run; confirm the Python version from the notebook's version line. -->
+
+**Files that belong to this report** (all written by `notebook.py` in the evidence run):
+
+- `outputs/runs.csv`: both candidates' MLflow runs, read back by the given export helper.
+- `outputs/holdout_predictions.csv`: 2,000 rows, one per eligible 2023 return per candidate
+  (`run_id,return_id,change_score,selected,actual_change`).
+- `outputs/new_returns_list.csv`: the 500 new 2024 returns in score order with the tie rule
+  (`return_id,change_score,selected`); 20 have `selected = 1`.
+
+`outputs/connection-practice.json` is the ungraded practice file from START_HERE.md and is not
+part of this report.
+
+**Source and runs**
+
+| Item | Value |
+| --- | --- |
+| Notebook source commit (full SHA) | `<SOURCE_COMMIT_SHA>` |
+| Chosen candidate | `logistic_regression`, run `7644165966cb4d30ba7462fe30737921` |
+| Other candidate | `random_forest`, run `2b383e79e0374d898f73c66a99502c24` |
+| MLflow experiment | the task experiment named by the setup cell (`week-04-challenge` in my user folder) |
+
+**Inputs, versions and settings**
+
+| Item | Value |
+| --- | --- |
+| `training.to6_challenge4_inputs.closed_returns` | Delta version 34 |
+| `training.to6_challenge4_inputs.new_returns` | Delta version 13 |
+| Environment | assigned serverless environment, Python 3.12 (exact version printed in notebook section 3) |
+| Libraries | scikit-learn 1.7.2, MLflow 3.12.0, SHAP 0.49.1 (pinned install), pandas 2.3.3, numpy 2.3.4 |
+| Row order | both tables sorted by `return_id` after reading |
+| Seed | 42 (random forest; the logistic regression's solver is deterministic) |
+| Tie rule | highest score first; between equal scores, the lower `return_id` first |
+| Capacity | 4 returns for every 100 scored, rounded down (40 on 2023, 20 on 2024) |
+
+**To regenerate the three CSVs from scratch**
+
+1. Fork the repository, create a Git folder from the fork in Databricks, and check out the source
+   commit above.
+2. Open `notebook.py`, attach the assigned serverless Python 3.12 environment, and confirm access to
+   both input tables at the versions above (time travel must still reach them).
+3. Run the notebook top to bottom: the runtime check, the `%pip install shap==0.49.1` cell, the
+   restart cell, then every cell in order. No widgets or parameters need setting.
+4. The run creates two new MLflow runs and writes the three CSVs to `outputs/`. Run IDs will differ
+   on a replay; match the candidates by run name, then compare return IDs, scores, flags and
+   metrics. The numbers should match this report exactly.
+
+**What I could not check**
+
+- **Examiner cost.** Harbor gives no hourly cost, so the cost comparison rests on an assumed rate;
+  the conclusion holds below about $150 an hour.
+- **Posted is not collected.** `posted_adjustment_amt` is what was posted to accounts, not what was
+  collected, so the dollar comparison may overstate what a found change is worth.
+- **Whether the list catches larger changes.** The model ranks by the chance of a change, not by
+  its size; I did not test whether its flagged changes are larger or smaller than average.
+- **Returns never examined.** Labels exist only for closed examinations, so the model learned which
+  examined returns changed; how it ranks returns of a kind Harbor rarely examined is unknown.
+- **Why groups A and B differ.** The comparison shows a 1.56-point gap and much weaker results for
+  group B, but not its cause, and group B's counts are small.
+- **Small validation year.** Settings were chosen on 2022's 700 returns (53 changes), so close
+  options were separated by one or two changes.
+- **The two technique choices.** They are recommendations; neither was built or tested here.
+- **Input retention.** The pinned Delta versions can only be replayed while table history retains
+  them.
