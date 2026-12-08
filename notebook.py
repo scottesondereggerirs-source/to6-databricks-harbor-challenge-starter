@@ -144,12 +144,12 @@ display(break_even)
 
 FEATURE_SPEC = pd.DataFrame([
     # feature, source field(s), reason, timing
-    ("wages_amt", "wages_amt", "size of the main income line the return reports", "Form 1040 body, when filed"),
-    ("wages_prior_year_amt", "wages_prior_year_amt", "last year's wages, a reference point for this year's", "previous year's Form 1040, before this return"),
-    ("wages_change_amt", "wages_amt - wages_prior_year_amt", "a large move in wages from one year to the next", "both inputs known when filed"),
-    ("agi_amt", "agi_amt", "total income after adjustments, beyond wages alone", "Form 1040 body, when filed"),
-    ("deduction_amt", "deduction_amt", "size of the deduction claimed against that income", "Form 1040 body, when filed"),
-    ("total_tax_amt", "total_tax_amt", "tax the return reports as owed", "Form 1040 body, when filed"),
+    ("wages_amt", "wages_amt", "Amount of wages paid by employer", "Form 1040 body, when filed"),
+    ("wages_prior_year_amt", "wages_prior_year_amt", "Prior year's wages, a reference point for this year's", "previous year's Form 1040, before this return"),
+    ("wages_change_amt", "wages_amt - wages_prior_year_amt", "change in wages from one year to the next", "both inputs known when filed"),
+    ("agi_amt", "agi_amt", "Adjusted Gross Income -- total income after pre-tax deductions and adjustments", "Form 1040 body, when filed"),
+    ("deduction_amt", "deduction_amt", "Deduction amount withheld claimed to be withheld", "Form 1040 body, when filed"),
+    ("total_tax_amt", "total_tax_amt", "Total tax amount", "Form 1040 body, when filed"),
     ("withholding_amt", "withholding_amt, empty set to 0", "tax already withheld, compared with tax reported", "Form 1040 body, when filed"),
     ("withholding_missing", "withholding_amt is empty", "keeps 'no amount in the extract' apart from a true $0", "known when the extract is made"),
     ("prior_year_amended", "prior_year_amended", "the filer corrected last year's return", "filing records, before this return is filed"),
@@ -218,7 +218,162 @@ display(FEATURE_SPEC.merge(evidence, left_on="feature", right_index=True))
 
 # COMMAND ----------
 
-# Your work here.
+# Outcome 3: train and record two candidates of different model types (rules 5 and 6).
+# Settings are chosen inside the training years (fit 2020-2021, check on 2022); each candidate is then
+# refit on all 2,000 eligible 2020-2022 returns. 2023 is used only once, to judge them.
+import mlflow
+import sklearn
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score, confusion_matrix, roc_auc_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from sklearn.base import clone
+from sklearn.ensemble import RandomForestClassifier
+
+SEED = 42
+CAPACITY_PER_100 = 4
+TIE_RULE = "score descending, then return_id ascending"
+
+
+def capacity_flags(scores: np.ndarray, return_ids: np.ndarray, per_100: int = CAPACITY_PER_100):
+    """Flag at most the capacity (per_100 returns for every 100 scored), highest score first.
+
+    Ties at the cut are broken by TIE_RULE, so the list never holds more than the capacity.
+    Returns the 0/1 flags (in the input order) and the numbers the check table needs.
+    """
+    n = len(scores)
+    capacity = n * per_100 // 100                      # 1,000 -> 40; 500 -> 20
+    order = np.lexsort((return_ids, -scores))           # primary: -score; secondary: return_id
+    flags = np.zeros(n, dtype=int)
+    flags[order[:capacity]] = 1
+    cutoff = float(scores[order[capacity - 1]])          # the capacity-score cutoff
+    info = {"batch_size": n, "capacity": capacity, "capacity_cutoff": cutoff,
+            "n_above_cutoff": int((scores > cutoff).sum()), "n_equal_cutoff": int((scores == cutoff).sum()),
+            "n_flagged": int(flags.sum())}
+    assert info["n_flagged"] == capacity <= n
+    return flags, info
+
+
+SETTING_KEYS = ("C", "class_weight", "max_iter", "n_estimators", "max_depth", "min_samples_leaf", "random_state")
+
+
+def settings_of(model) -> str:
+    estimator = model.steps[-1][1] if hasattr(model, "steps") else model
+    settings = {k: v for k, v in estimator.get_params().items() if k in SETTING_KEYS}
+    if hasattr(model, "steps"):
+        settings["log_amounts"] = "log" in model.named_steps
+    return str(settings)
+
+
+LOG_COLUMNS = ["wages_amt", "wages_prior_year_amt", "wages_change_amt", "agi_amt",
+               "deduction_amt", "total_tax_amt", "withholding_amt"]
+
+
+def log_amounts(X: pd.DataFrame) -> pd.DataFrame:
+    """Signed log of the dollar columns: sign(x) * log(1 + |x|). $0 stays 0, a negative change keeps its sign.
+    A fixed formula, not fitted to data. Flags (withholding_missing, prior_year_amended) are left as 0/1."""
+    Z = X.copy()
+    Z[LOG_COLUMNS] = np.sign(Z[LOG_COLUMNS]) * np.log1p(np.abs(Z[LOG_COLUMNS]))
+    return Z
+
+
+def logistic_pipeline(c: float, log: bool) -> Pipeline:
+    steps = [("log", FunctionTransformer(log_amounts, feature_names_out="one-to-one"))] if log else []
+    # Both steps keep the feature names and order, which the given pushes() cell needs.
+    return Pipeline(steps + [("scale", StandardScaler()),
+                             ("model", LogisticRegression(C=c, class_weight="balanced", max_iter=1000))])
+
+
+# Options to try. Both model types work with the given pushes() cell (scaling keeps feature names).
+SEARCH = {
+    # Raw dollars and log-scaled dollars are both offered; 2022 decides between them.
+    "logistic_regression": [logistic_pipeline(c, log) for log in (False, True) for c in (0.01, 0.1, 1.0, 10.0)],
+    "random_forest": [
+        RandomForestClassifier(n_estimators=300, max_depth=d, min_samples_leaf=leaf,
+                               class_weight="balanced", random_state=SEED, n_jobs=-1)
+        for d in (4, 6, 8) for leaf in (10, 25, 50)
+    ],
+}
+
+# --- Choose settings inside the training years (rule 5): fit 2020-2021, check on 2022 ---
+fit_mask = train_elig["tax_year"].between(2020, 2021).to_numpy()
+val_mask = (train_elig["tax_year"] == 2022).to_numpy()
+X_fit, y_fit, X_val, y_val = X_train[fit_mask], y_train[fit_mask], X_train[val_mask], y_train[val_mask]
+assert len(X_fit) == 1300 and len(X_val) == 700
+
+val_rows, tuning, CANDIDATE_SPECS = [], {}, {}
+for name, options in SEARCH.items():
+    best_key = None
+    for option in options:
+        m = clone(option).fit(X_fit, y_fit)
+        s = m.predict_proba(X_val)[:, list(m.classes_).index(1)]
+        f, i = capacity_flags(s, X_val.index.to_numpy())
+        row = {"candidate": name, "settings": settings_of(m), "val_capacity": i["capacity"],
+               "val_tp": int((f * y_val).sum()), "val_average_precision": average_precision_score(y_val, s)}
+        val_rows.append(row)
+        # The group's measure first (changes found within capacity), ranking quality second;
+        # on a full tie the earlier, simpler option is kept.
+        key = (row["val_tp"], row["val_average_precision"])
+        if best_key is None or key > best_key:
+            best_key, CANDIDATE_SPECS[name], tuning[name] = key, clone(option), row
+display(pd.DataFrame(val_rows).round(4))
+print("Chosen on 2022:", {n: r["settings"] for n, r in tuning.items()})
+
+mlflow.set_experiment(EXPERIMENT)
+hold_ids = X_hold.index.to_numpy()
+candidates = {}
+for run_name, model in CANDIDATE_SPECS.items():
+    model.fit(X_train, y_train)                         # 2020-2022 only (rule 5)
+    change_col = list(model.classes_).index(1)
+    scores = model.predict_proba(X_hold)[:, change_col]  # full precision positive-class score
+    flags, info = capacity_flags(scores, hold_ids)
+    tn, fp, fn, tp = confusion_matrix(y_hold, flags, labels=[0, 1]).ravel()
+    metrics = {
+        "tn": tn, "fp": fp, "fn": fn, "tp": tp,
+        "precision": tp / (tp + fp) if tp + fp else 0.0,
+        "recall": tp / (tp + fn) if tp + fn else 0.0,
+        "accuracy": (tp + tn) / len(y_hold),
+        "baseline_accuracy": BASELINE_ACCURACY,
+        "average_precision": average_precision_score(y_hold, scores),  # ranking quality, no cutoff
+        "roc_auc": roc_auc_score(y_hold, scores),
+        **{k: v for k, v in info.items()},
+        "val_tp_2022": tuning[run_name]["val_tp"],
+        "val_average_precision_2022": tuning[run_name]["val_average_precision"],
+    }
+    estimator = model.steps[-1][1] if hasattr(model, "steps") else model
+    params = {
+        "model_type": type(estimator).__name__,
+        "settings": settings_of(model),
+        "tuning": "settings chosen by changes found within capacity on 2022 (fit on 2020-2021), "
+                  "then average precision; refit on 2020-2022",
+        "scaling": ("signed log of dollar columns, then StandardScaler" if "log" in model.named_steps
+                    else "StandardScaler") if hasattr(model, "steps") else "none",
+        "train_split": f"tax years 2020-2022, {len(X_train)} eligible returns",
+        "holdout_split": f"tax year 2023, {len(X_hold)} eligible returns",
+        "features": ",".join(FEATURES),
+        "missing_amounts": "withholding_amt empty -> 0 plus withholding_missing flag",
+        "measure": f"flags = top {CAPACITY_PER_100} per 100 scored; confusion counts on those flags",
+        "tie_rule": TIE_RULE,
+        "seed": SEED,
+        "input_versions": str({t.split('.')[-1]: v for t, v in INPUT_VERSIONS.items()}),
+        "sklearn_version": sklearn.__version__,
+    }
+    with mlflow.start_run(run_name=run_name) as run:
+        mlflow.log_params(params)
+        mlflow.log_metrics({k: float(v) for k, v in metrics.items()})
+    candidates[run_name] = {"run_id": run.info.run_id, "model": model, "scores": scores, "flags": flags,
+                            "info": info, "metrics": metrics}
+
+# Compare the two candidates from what the runs recorded, beside the baseline.
+recorded = pd.DataFrame([
+    {"run_name": name, "run_id": c["run_id"],
+     **{k: mlflow.get_run(c["run_id"]).data.metrics[k]
+        for k in ("accuracy", "baseline_accuracy", "tp", "fp", "fn", "tn", "precision", "recall",
+                  "average_precision", "roc_auc", "capacity_cutoff", "n_above_cutoff", "n_equal_cutoff", "n_flagged")}}
+    for name, c in candidates.items()
+])
+display(recorded)
+print(f"mlflow {mlflow.__version__}, scikit-learn {sklearn.__version__}, pandas {pd.__version__}, numpy {np.__version__}")
 
 # COMMAND ----------
 
@@ -245,13 +400,98 @@ def export_candidate_runs(first_run_id, second_run_id):
 
 # COMMAND ----------
 
+# DBTITLE 1,Export this execution's two runs to outputs/runs.csv
+# Write outputs/runs.csv from this execution's two run IDs, then read it back to check it.
+RUN_IDS = {name: c["run_id"] for name, c in candidates.items()}
+export_candidate_runs(RUN_IDS["logistic_regression"], RUN_IDS["random_forest"])
+
+runs_csv = pd.read_csv(OUTPUTS / "runs.csv")
+assert set(runs_csv["run_id"]) == set(RUN_IDS.values()) and len(runs_csv) == 2
+required = [f"metrics.{m}" for m in ("tn", "fp", "fn", "tp", "precision", "recall")]
+assert all(c in runs_csv.columns for c in required), "runs.csv is missing a required metric"
+assert not runs_csv.astype(str).apply(lambda s: s.str.contains("@|/Users/|/Workspace/")).any().any(), \
+    "runs.csv must not hold a user name or notebook path"
+display(runs_csv[["run_id", "run_name"] + required])
+
+# COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## 4. Set the group's list
 # MAGIC See CHALLENGE.md, outcome 4, and rule 7.
 
 # COMMAND ----------
 
-# Your work here.
+# Outcome 4: set the group's list (rule 7).
+# Cost decision (written in full in SUBMISSION.md): a missed change costs this group more than a
+# 'no change' exam. So the list uses the FULL capacity (no stricter cutoff), and the candidate is the
+# one that finds the most changes within capacity on 2023; on a tie, the higher average precision.
+
+# --- Each candidate on 2023: the four counts, precision and recall, from its final flags ---
+confusion = pd.DataFrame([
+    {"run_name": name, "run_id": c["run_id"], **{k: c["metrics"][k] for k in
+     ("tp", "fp", "fn", "tn", "precision", "recall", "accuracy", "average_precision")}}
+    for name, c in candidates.items()
+])
+display(confusion)
+
+CHOSEN = max(candidates, key=lambda n: (candidates[n]["metrics"]["tp"], candidates[n]["metrics"]["average_precision"]))
+chosen = candidates[CHOSEN]
+print(f"Chosen candidate: {CHOSEN} (run {chosen['run_id']}), full capacity, tie rule: {TIE_RULE}")
+
+# --- Score 2024 with the chosen candidate (already fitted on 2020-2022) and read the list ---
+chosen_model = chosen["model"]
+scores_2024 = chosen_model.predict_proba(X_2024)[:, list(chosen_model.classes_).index(1)]
+ids_2024 = X_2024.index.to_numpy()
+flags_2024, info_2024 = capacity_flags(scores_2024, ids_2024)
+
+# --- Exports, written straight from the arrays used to evaluate and serve (full precision) ---
+holdout_predictions = pd.concat([
+    pd.DataFrame({"run_id": c["run_id"], "return_id": hold_ids, "change_score": c["scores"],
+                  "selected": c["flags"].astype(int), "actual_change": y_hold.astype(int)})
+    for c in candidates.values()
+], ignore_index=True)
+holdout_predictions.to_csv(OUTPUTS / "holdout_predictions.csv", index=False)
+
+order_2024 = np.lexsort((ids_2024, -scores_2024))            # score order with the tie rule
+new_returns_list = pd.DataFrame({"return_id": ids_2024[order_2024], "change_score": scores_2024[order_2024],
+                                 "selected": flags_2024[order_2024].astype(int)})
+new_returns_list.to_csv(OUTPUTS / "new_returns_list.csv", index=False)
+
+# --- Checks: read the files back and make them agree with the runs and the decision ---
+# round_trip: pandas' default fast parser can differ from the written value in the last digit.
+hp = pd.read_csv(OUTPUTS / "holdout_predictions.csv", float_precision="round_trip")
+nl = pd.read_csv(OUTPUTS / "new_returns_list.csv", float_precision="round_trip")
+assert list(hp.columns) == ["run_id", "return_id", "change_score", "selected", "actual_change"]
+assert list(nl.columns) == ["return_id", "change_score", "selected"]
+assert len(hp) == 2 * len(X_hold) and len(nl) == len(X_2024) == 500 and nl["return_id"].is_unique
+assert set(hp["selected"]) <= {0, 1} and set(hp["actual_change"]) <= {0, 1} and set(nl["selected"]) <= {0, 1}
+assert np.array_equal(nl["change_score"].to_numpy(), new_returns_list["change_score"].to_numpy()), "precision lost"
+assert np.array_equal(hp["change_score"].to_numpy(), holdout_predictions["change_score"].to_numpy()), "precision lost"
+assert nl["selected"].iloc[:info_2024["capacity"]].eq(1).all() and nl["selected"].iloc[info_2024["capacity"]:].eq(0).all()
+
+check_rows = []
+for name, c in candidates.items():
+    rows = hp[hp["run_id"] == c["run_id"]]
+    tp = int(((rows.selected == 1) & (rows.actual_change == 1)).sum()); fp = int(((rows.selected == 1) & (rows.actual_change == 0)).sum())
+    fn = int(((rows.selected == 0) & (rows.actual_change == 1)).sum()); tn = int(((rows.selected == 0) & (rows.actual_change == 0)).sum())
+    logged = mlflow.get_run(c["run_id"]).data.metrics
+    assert (tp, fp, fn, tn) == tuple(int(logged[k]) for k in ("tp", "fp", "fn", "tn")), f"{name}: export and run disagree"
+    assert np.isclose(logged["precision"], tp / (tp + fp)) and np.isclose(logged["recall"], tp / (tp + fn))
+    cut = c["info"]["capacity_cutoff"]
+    check_rows.append({"step": f"{name} on 2023 holdout", "run_id": c["run_id"], "batch_size": len(rows),
+                       "capacity": c["info"]["capacity"], "capacity_cutoff": cut,
+                       "n_above_cutoff": int((rows.change_score > cut).sum()), "n_equal_cutoff": int((rows.change_score == cut).sum()),
+                       "n_flagged": int(rows.selected.sum())})
+cut = info_2024["capacity_cutoff"]
+check_rows.append({"step": f"{CHOSEN} on 2024 new returns", "run_id": chosen["run_id"], "batch_size": len(nl),
+                   "capacity": info_2024["capacity"], "capacity_cutoff": cut,
+                   "n_above_cutoff": int((nl.change_score > cut).sum()), "n_equal_cutoff": int((nl.change_score == cut).sum()),
+                   "n_flagged": int(nl.selected.sum())})
+check_table = pd.DataFrame(check_rows)
+assert (check_table["n_flagged"] == check_table["capacity"]).all(), "list must hold exactly the capacity"
+print("Baseline:"); display(baseline)
+print("Check table (counted from the exported files):"); display(check_table)
+display(new_returns_list.head(25))
 
 # COMMAND ----------
 
